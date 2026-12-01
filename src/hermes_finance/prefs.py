@@ -171,13 +171,21 @@ def _header(v):
 
 
 def _ip_network(v: Any) -> str:
-    """Validate and normalize an IP address or CIDR network string so duplicates collapse."""
+    """Validate and normalize a proxy IP or CIDR network; refuses host bits, zero-prefix catch-alls, and unwraps
+    IPv4-mapped IPv6 entries so they match dual-stack client addresses."""
     if not isinstance(v, str) or not v.strip():
         raise PrefError("must be an IP address or CIDR network (e.g. 192.168.101.9 or 10.0.0.0/24)")
     try:
-        return str(ipaddress.ip_network(v.strip(), strict=False))
+        net = ipaddress.ip_network(v.strip(), strict=True)
     except ValueError:
         raise PrefError("must be an IP address or CIDR network (e.g. 192.168.101.9 or 10.0.0.0/24)") from None
+    if isinstance(net, ipaddress.IPv6Network) and net.network_address.ipv4_mapped is not None:
+        if net.prefixlen <= 96:
+            raise PrefError("a proxy peer can't be every address: name the proxy's own address or network")
+        net = ipaddress.IPv4Network((net.network_address.ipv4_mapped, net.prefixlen - 96), strict=True)
+    if net.prefixlen == 0:
+        raise PrefError("a proxy peer can't be every address: name the proxy's own address or network")
+    return str(net)
 
 
 SPEC: dict[str, Pref] = {

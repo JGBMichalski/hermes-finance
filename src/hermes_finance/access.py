@@ -142,10 +142,9 @@ def _load_peers(conn: sqlite3.Connection) -> tuple[ipaddress._BaseNetwork, ...]:
     out: list[ipaddress._BaseNetwork] = []
     for entry in raw:
         try:
-            if not isinstance(entry, str) or not entry.strip():
-                raise ValueError("not a non-empty string")
-            out.append(ipaddress.ip_network(entry.strip(), strict=False))
-        except ValueError:
+            clean = prefs._ip_network(entry)
+            out.append(ipaddress.ip_network(clean, strict=True))
+        except (prefs.PrefError, ValueError):
             log.warning("ignoring unparseable proxy peer %r", entry)
     return tuple(out)
 
@@ -328,7 +327,7 @@ def add_peer(conn: sqlite3.Connection, address: Any) -> None:
         clean = prefs.SPEC["access.proxy_peers"].check([address])[0]
     except (prefs.PrefError, IndexError) as e:
         raise AccessError(f"That isn't an IP address or CIDR network: {e}", "peer") from None
-    now_ = prefs.get(conn, "access.proxy_peers")
+    now_ = [str(n) for n in _load_peers(conn)]
     if clean in now_:
         return
     if len(now_) >= prefs.MAX_LIST:
@@ -342,7 +341,7 @@ def remove_peer(conn: sqlite3.Connection, address: Any) -> None:
         clean = prefs.SPEC["access.proxy_peers"].check([address])[0]
     except (prefs.PrefError, IndexError) as e:
         raise AccessError(f"That isn't an IP address or CIDR network: {e}", "peer") from None
-    now_ = prefs.get(conn, "access.proxy_peers")
+    now_ = [str(n) for n in _load_peers(conn)]
     keep = [p for p in now_ if p != clean]
     if len(keep) == len(now_):
         raise AccessError(f"No such proxy peer: {clean}", "peer", 404)

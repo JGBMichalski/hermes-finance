@@ -365,6 +365,25 @@ def test_network_bind_blocks_localhost_host_spoof_and_fails_closed_when_unpeered
     assert _call_from(app, "GET", "/api/status", headers, "127.0.0.1")[0] == 200
 
 
+def test_a_network_bind_never_gives_a_lan_caller_the_localhost_path(conn):
+    """In local mode on a network bind, LAN callers cannot use either the bound Host or localhost Host."""
+    prefs.save(conn, {"access.mode": "local"}, allowed=["access.mode"])
+    app = App(config.db_path(), lambda: None, "192.168.1.10", 8765)
+    for host in ("192.168.1.10:8765", "127.0.0.1:8765"):
+        assert _call_from(app, "GET", "/api/status", {"Host": host}, "192.168.1.50")[0] == 403
+    assert _call_from(app, "GET", "/api/status", {"Host": "127.0.0.1:8765"}, "127.0.0.1")[0] == 200
+
+
+def test_builtin_mode_counts_only_a_loopback_client_as_plain_local(conn):
+    """In built-in login mode on a network bind, a LAN client does not get plain-local setup or non-Secure cookies."""
+    prefs.save(conn, {"access.mode": "builtin"}, allowed=["access.mode"])
+    app = App(config.db_path(), lambda: None, "192.168.1.10", 8765)
+    lan_state = _call_from(app, "GET", "/api/auth/state", {"Host": "192.168.1.10:8765"}, "192.168.1.50")[1]
+    assert lan_state["https"] is True and lan_state["setup_allowed"] is False
+    local_state = _call_from(app, "GET", "/api/auth/state", {"Host": "127.0.0.1:8765"}, "127.0.0.1")[1]
+    assert local_state["https"] is False and local_state["setup_allowed"] is True
+
+
 def test_proxy_peer_with_disallowed_identity_is_refused(conn):
     """A request from a trusted proxy peer still fails with 403 when its identity is not on the allowed list."""
     access.migrate(conn, [PUBLIC_URL], [USER])
@@ -377,11 +396,12 @@ def test_proxy_peer_with_disallowed_identity_is_refused(conn):
 
 
 def test_proxy_peer_validation_dedupe_and_removal(conn, caplog):
-    """Peer helpers validate input, collapse duplicates, enforce MAX_LIST, reject unknown removals, and tolerate
-    corrupt saved rows on load."""
-    with pytest.raises(access.AccessError) as exc:
-        access.add_peer(conn, "not-an-ip")
-    assert exc.value.field == "peer"
+    """Peer helpers validate input, reject zero-prefix and host-bits CIDRs, normalize IPv4-mapped peers, collapse
+    duplicates, enforce MAX_LIST, reject unknown removals, and tolerate corrupt saved rows on load and edits."""
+    for bad in ("not-an-ip", "0.0.0.0/0", "::/0", "::ffff:0.0.0.0/96", "192.168.101.9/0", "192.168.101.9/24"):
+        with pytest.raises(access.AccessError) as exc:
+            access.add_peer(conn, bad)
+        assert exc.value.field == "peer", bad
 
     with pytest.raises(access.AccessError) as exc:
         access.set_proxy(conn, {"peers": "192.168.101.9"})
@@ -389,10 +409,11 @@ def test_proxy_peer_validation_dedupe_and_removal(conn, caplog):
 
     access.add_peer(conn, "192.168.101.9")
     access.add_peer(conn, "192.168.101.9/32")
+    access.add_peer(conn, "::ffff:192.168.101.9")
     access.add_peer(conn, " 192.168.101.9 ")
     assert prefs.get(conn, "access.proxy_peers") == ["192.168.101.9/32"]
 
-    access.set_proxy(conn, {"peers": ["192.168.101.9", "192.168.101.9/32", "10.0.0.5/24"]})
+    access.set_proxy(conn, {"peers": ["192.168.101.9", "192.168.101.9/32", "10.0.0.0/24"]})
     assert prefs.get(conn, "access.proxy_peers") == ["192.168.101.9/32", "10.0.0.0/24"]
 
     with pytest.raises(access.AccessError) as exc:
@@ -415,14 +436,23 @@ def test_proxy_peer_validation_dedupe_and_removal(conn, caplog):
         access.add_peer(conn, "10.0.1.1")
     assert exc.value.field == "peer"
 
-    # load() skips unparseable saved rows in SQLite with a warning instead of raising
+    # load(), add_peer(), and remove_peer() all skip corrupt saved entries without losing valid peers
     caplog.set_level(logging.WARNING)
     conn.execute("UPDATE settings SET value = ? WHERE key = 'access.proxy_peers'",
-                 (json.dumps(["bad-entry", "192.168.101.9/32"]),))
+                 (json.dumps(["bad-entry", "0.0.0.0/0", "192.168.101.9/32"]),))
     conn.commit()
     loaded = access.load(conn)
     assert [str(p) for p in loaded.peers] == ["192.168.101.9/32"]
     assert "ignoring unparseable proxy peer" in caplog.text
+
+    access.add_peer(conn, "10.0.0.0/24")
+    assert prefs.get(conn, "access.proxy_peers") == ["192.168.101.9/32", "10.0.0.0/24"]
+
+    conn.execute("UPDATE settings SET value = ? WHERE key = 'access.proxy_peers'",
+                 (json.dumps(["bad-entry", "192.168.101.9/32", "10.0.0.0/24"]),))
+    conn.commit()
+    access.remove_peer(conn, "192.168.101.9")
+    assert prefs.get(conn, "access.proxy_peers") == ["10.0.0.0/24"]
 
     caplog.clear()
     conn.execute("UPDATE settings SET value = 'not-json' WHERE key = 'access.proxy_peers'")

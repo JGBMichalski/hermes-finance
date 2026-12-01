@@ -58,8 +58,9 @@ CIDR network as a trusted peer before binding a network address:
 
 ```sh
 uv run finance access peer 192.168.101.9
+uv run finance access allow you@example.com
 uv run finance access mode proxy
-uv run finance serve --host 0.0.0.0 --public-url https://finance.example.com --allow-user you@example.com
+uv run finance serve --host 0.0.0.0 --public-url https://finance.example.com
 ```
 
 - Any caller that does not arrive from loopback or a named peer is refused (`403`), whatever identity or forwarding
@@ -67,6 +68,10 @@ uv run finance serve --host 0.0.0.0 --public-url https://finance.example.com --a
 - On a network bind, the peer check uses the real TCP client address, so a direct caller cannot spoof the proxy with
   `X-Forwarded-For`.
 - Firewall the app's port on this host so only the proxy machine can reach it.
+- The proxy must set the trusted header itself on every request it forwards, overwriting or removing any copy the
+  browser sent. A route that skips the login (for example a Traefik router without the `forwardAuth` middleware) lets
+  anyone send their own identity through the peer.
+- Name the proxy's own address. A NAT, Docker bridge, or load-balancer address as a peer admits everyone behind it.
 - Make sure the trusted header name matches your proxy (in **Settings → Access & security**): Authelia sends
   `Remote-User`, Cloudflare Access sends `Cf-Access-Authenticated-User-Email`, and oauth2-proxy sends
   `X-Forwarded-User`. Remove a peer later with `finance access unpeer <address>`.

@@ -298,7 +298,7 @@ class App:
                         return self._forbidden(
                             method, path,
                             f"not from your proxy: the request came from {client_ip or 'unknown'} "
-                            "(add your proxy in Settings \u2192 Access & security, or `finance access peer`)",
+                            "(if that's your proxy's own address, run `finance access peer <address>` on this computer)",
                         )
                 # /mcp also takes a bearer token instead of the proxy's identity (an agent with no browser login)
                 if not (path == MCP_PATH and self._bearer(headers) is not None):
